@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fetchScheduleMenu, parseScheduleHtml, buildMyGroupMessage, isSilentUpdate } from "../src/smart-plug.js";
+import { fetchScheduleMenu, parseScheduleHtml, buildMyGroupMessage, isSilentUpdate, getNextOutage } from "../src/smart-plug.js";
 import app from "../src/api.js";
 import dayjs from "dayjs";
 
@@ -203,4 +203,43 @@ test("isSilentUpdate: silent only when previous state exists and my group unchan
   assert.equal(isSilentUpdate([{}], others, "1.1"), true);
   assert.equal(isSilentUpdate([{}], [...others, { id: "1.1" }], "1.1"), false);
   assert.equal(isSilentUpdate(null, others, "1.1"), false);
+});
+
+test("getNextOutage: falls back to tomorrow's schedule when today has nothing upcoming", async () => {
+  const now = dayjs().tz("Europe/Kiev");
+  const past = now.subtract(1, "day").format("DD.MM.YYYY");
+  const future = now.add(1, "day").format("DD.MM.YYYY");
+  const env = { SCHEDULE_ID: "1.1" };
+  const day = (date, status, schedule) => [{ id: "1.1", date, status, schedule }];
+
+  // Today's only outage already ended, tomorrow's schedule is published
+  assert.deepEqual(
+    await getNextOutage([day(past, "outage", "17:00-20:00"), day(future, "outage", "21:00-24:00")], env),
+    { formattedDate: `${future} 21:00`, durationText: " (тривалість: 3 год)" },
+  );
+  // Today has power all day, tomorrow has an outage
+  assert.equal(
+    (await getNextOutage([day(past, "power", ""), day(future, "outage", "21:00-24:00")], env)).formattedDate,
+    `${future} 21:00`,
+  );
+  // Today still has an upcoming outage: it wins over tomorrow
+  assert.equal(
+    (await getNextOutage([day(future, "outage", "08:00-10:00"), day(future, "outage", "21:00-24:00")], env)).formattedDate,
+    `${future} 08:00`,
+  );
+  // Tomorrow not published yet
+  assert.deepEqual(await getNextOutage([day(past, "outage", "17:00-20:00"), []], env), {
+    formattedDate: "",
+    durationText: "",
+  });
+});
+
+test("buildMyGroupMessage: power today but an outage is already known for tomorrow", () => {
+  const msg = buildMyGroupMessage({
+    myGroup: { id: "1.1", status: "power", schedule: "" },
+    formattedDate: "27.11.2026 21:00",
+    durationText: " (тривалість: 3 год)",
+    scheduleId: "1.1",
+  });
+  assert.equal(msg, "Наступне вимкнення електроенергії (група 1.1): 27.11.2026 21:00 (тривалість: 3 год)");
 });

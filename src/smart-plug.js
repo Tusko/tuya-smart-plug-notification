@@ -390,12 +390,27 @@ export function isSilentUpdate(previousGroupsState, groupChanges, scheduleId) {
   return !!previousGroupsState && !groupChanges.some((c) => c.id === scheduleId);
 }
 
-export function buildMyGroupMessage({ myGroup, formattedDate, durationText, scheduleId }) {
-  if (myGroup.status === "power") {
-    return `Група ${scheduleId}: відключень немає`;
+/**
+ * Next upcoming outage for my group across consecutive days (today, then
+ * tomorrow once it is published). Today alone is not enough: after today's
+ * last outage the answer lives in tomorrow's schedule.
+ */
+export async function getNextOutage(dayGroups, env) {
+  for (const groups of dayGroups) {
+    const mine = groups?.find(({ id }) => id === env.SCHEDULE_ID);
+    if (mine?.status !== "outage") continue;
+    const result = await getScheduleFormattedDate({ groups: [mine] }, env);
+    if (result.formattedDate) return result;
   }
+  return { formattedDate: "", durationText: "" };
+}
+
+export function buildMyGroupMessage({ myGroup, formattedDate, durationText, scheduleId }) {
   if (formattedDate) {
     return `Наступне вимкнення електроенергії (група ${scheduleId}): ${formattedDate}${durationText}`;
+  }
+  if (myGroup.status === "power") {
+    return `Група ${scheduleId}: відключень немає`;
   }
   return `Наступне вимкнення електроенергії (група ${scheduleId}) не визначено`;
 }
@@ -445,6 +460,7 @@ async function scrapeAndSendImage(telegramBotToken, chatIds, env) {
 
   // Find my group
   const myGroup = groups.find(({ id }) => id === env.SCHEDULE_ID);
+  const { groups: tomorrowGroups } = parseScheduleHtml(tomorrowItem?.rawHtml);
 
   if (!myGroup) {
     logger.warn(`Group with id ${env.SCHEDULE_ID} not found in parsed groups`);
@@ -529,31 +545,21 @@ async function scrapeAndSendImage(telegramBotToken, chatIds, env) {
       // Get next notification for my group
       let myGroupMessage = "";
       if (myGroup) {
-        if (myGroup.status === "power") {
-          myGroupMessage = buildMyGroupMessage({
-            myGroup,
-            formattedDate: "",
-            durationText: "",
-            scheduleId: env.SCHEDULE_ID,
-          });
-        } else {
-          const OCRResult = { groups: [myGroup] };
-          const { formattedDate, durationText } = await getScheduleFormattedDate(
-            OCRResult,
-            env,
-          );
+        const { formattedDate, durationText } = await getNextOutage(
+          [groups, tomorrowGroups],
+          env,
+        );
 
-          if (formattedDate) {
-            await insertNextNotification(formattedDate, env);
-          }
-
-          myGroupMessage = buildMyGroupMessage({
-            myGroup,
-            formattedDate,
-            durationText,
-            scheduleId: env.SCHEDULE_ID,
-          });
+        if (formattedDate) {
+          await insertNextNotification(formattedDate, env);
         }
+
+        myGroupMessage = buildMyGroupMessage({
+          myGroup,
+          formattedDate,
+          durationText,
+          scheduleId: env.SCHEDULE_ID,
+        });
       }
 
       // Build message with changes
@@ -657,42 +663,17 @@ async function scrapeAndSendImage(telegramBotToken, chatIds, env) {
 
     if (latestNotification) {
       try {
-        // Check if there are actually future schedules for my group today
-        // If no future schedules exist, don't send reminders
-        let shouldSendReminder = true;
-        const myGroup = groups.find(({ id }) => id === env.SCHEDULE_ID);
-        if (myGroup?.status === "power") {
+        // Only send reminders while an outage is still ahead for my group
+        // (today, or tomorrow once published — e.g. a 00:00 outage).
+        const { formattedDate } = await getNextOutage(
+          [groups, tomorrowGroups],
+          env,
+        );
+        const shouldSendReminder = !!formattedDate;
+        if (!shouldSendReminder) {
           logger.info(
-            `Group ${env.SCHEDULE_ID} has no outage today, skipping reminders`,
+            `No upcoming outage for group ${env.SCHEDULE_ID}, skipping reminders`,
           );
-          shouldSendReminder = false;
-        } else if (myGroup) {
-          const OCRResult = { groups: [myGroup] };
-          const { formattedDate } = await getScheduleFormattedDate(
-            OCRResult,
-            env,
-          );
-
-          logger.info(
-            "Formatted date for group",
-            env.SCHEDULE_ID,
-            ":",
-            formattedDate,
-          );
-
-          // Only send reminders if there's a valid future schedule
-          if (!formattedDate) {
-            logger.info(
-              `No future schedules for group ${env.SCHEDULE_ID}, skipping reminders`,
-            );
-            shouldSendReminder = false;
-          }
-        } else {
-          logger.info(
-            `Group ${env.SCHEDULE_ID} not found in current schedule, skipping reminders`,
-            groups,
-          );
-          shouldSendReminder = false;
         }
 
         // Only send reminder if there are future schedules

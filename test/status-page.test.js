@@ -26,7 +26,15 @@ test("escapes untrusted strings", () => {
   assert.doesNotMatch(html, /<script>x|"><img onerror/);
 });
 
-test("tilt script ships only with the hanging bulb", () => {
-  assert.match(renderStatusPage({ latestStatus: status("online", 1), now: NOW }), /deviceorientation/);
-  assert.doesNotMatch(renderStatusPage({ latestStatus: status("offline", 1), now: NOW }), /<script>/);
+test("building lights its windows only while the plug is online", () => {
+  const fig = (props) => renderStatusPage(props).match(/<div class="mark"[\s\S]*?<\/svg>/)[0];
+  const on = fig({ latestStatus: status("online", 1), now: NOW });
+  const off = fig({ latestStatus: status("offline", 1), now: NOW });
+  const unknown = fig({ error: "boom" });
+  assert.match(on, /class="hot"/);
+  assert.doesNotMatch(on, /class="candle"/);
+  assert.match(off, /class="candle"/);
+  assert.doesNotMatch(off, /class="hot"/);
+  assert.doesNotMatch(unknown, /class="(hot|candle)"/);
+  assert.doesNotMatch(renderStatusPage({ latestStatus: status("online", 1), now: NOW }), /<script>/);
 });
